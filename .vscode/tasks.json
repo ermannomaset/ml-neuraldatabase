@@ -1,0 +1,75 @@
+{
+  // Terminal > Run Task... lists these. Ctrl+Shift+B runs the example.
+  // On Windows they run inside WSL, because Windows may block programs compiled locally.
+  // If your distribution has another name (see "wsl -l"), change "Ubuntu-24.04" below.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "ML Database: run the example",
+      "detail": "Builds if needed, then runs the example session on a throw-away archive",
+      "type": "process",
+      "command": "bash",
+      "args": ["scripts/ndb.sh", "demo"],
+      "windows": {
+        "command": "wsl.exe",
+        "args": ["-d", "Ubuntu-24.04", "--cd", "${workspaceFolder}", "--exec", "bash", "scripts/ndb.sh", "demo"]
+      },
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": { "kind": "build", "isDefault": true },
+      "presentation": { "reveal": "always", "focus": true, "panel": "dedicated", "clear": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "ML Database: open my archive",
+      "detail": "Asks for a name; creates the archive the first time. The passphrase is typed in the terminal",
+      "type": "process",
+      "command": "bash",
+      "args": ["scripts/ndb.sh", "open", "${input:archive}"],
+      "windows": {
+        "command": "wsl.exe",
+        "args": ["-d", "Ubuntu-24.04", "--cd", "${workspaceFolder}", "--exec", "bash", "scripts/ndb.sh", "open", "${input:archive}"]
+      },
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "focus": true, "panel": "dedicated", "clear": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "ML Database: run the tests (reduced sizes)",
+      "detail": "The test program at reduced sizes; the full suite is scripts/run_all.sh",
+      "type": "process",
+      "command": "bash",
+      "args": ["scripts/ndb.sh", "test"],
+      "windows": {
+        "command": "wsl.exe",
+        "args": ["-d", "Ubuntu-24.04", "--cd", "${workspaceFolder}", "--exec", "bash", "scripts/ndb.sh", "test"]
+      },
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "test",
+      "presentation": { "reveal": "always", "focus": true, "panel": "dedicated", "clear": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "ML Database: build",
+      "detail": "Only builds; compiler messages appear in the Problems panel",
+      "type": "process",
+      "command": "bash",
+      "args": ["scripts/ndb.sh", "build"],
+      "windows": {
+        "command": "wsl.exe",
+        "args": ["-d", "Ubuntu-24.04", "--cd", "${workspaceFolder}", "--exec", "bash", "scripts/ndb.sh", "build"]
+      },
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["relative", "${workspaceFolder}"] }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "archive",
+      "type": "promptString",
+      "description": "Archive name (letters, digits, dot, dash, underscore); a new name creates a new archive",
+      "default": "people"
+    }
+  ]
+}

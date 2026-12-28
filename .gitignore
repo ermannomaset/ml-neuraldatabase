@@ -1,0 +1,17 @@
+# build products
+/build*/
+/out/
+*.o
+*.obj
+*.exe
+
+# logs written by scripts/run_all.sh
+/results/
+
+# archives, except the test vectors
+*.ndb
+*.ndb.lock
+*.ndb.tmp
+!/tests/vectors/*.ndb
+
+.vs/

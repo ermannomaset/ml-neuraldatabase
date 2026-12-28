@@ -1,0 +1,7 @@
+{
+  // The CMake extension would build a native Windows program, which Windows may refuse to
+  // start. Use the tasks in tasks.json instead (Terminal > Run Task...).
+  "cmake.configureOnOpen": false,
+  "files.associations": { "Makefile": "makefile" },
+  "[shellscript]": { "files.eol": "\n" }
+}
