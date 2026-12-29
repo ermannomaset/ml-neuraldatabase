@@ -52,8 +52,10 @@ public:
     void finish(SecBytes& out);
 
 private:
+    class Statement;                   // one statement being executed: its parser and its handlers (query.cpp)
     Outcome execute_statement(const SecBytes& line, SecBytes& out);
     Outcome run(const SecBytes& line, SecBytes& out, bool& is_query);
+    void leave_transaction() { in_tx_ = false; refused_in_tx_ = 0; }
 
     Archive& a_;
     SessionOptions opts_;

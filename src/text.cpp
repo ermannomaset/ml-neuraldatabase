@@ -33,13 +33,16 @@ size_t utf8_decode(const uint8_t* s, size_t n, uint32_t* cp) {
     return 0;
 }
 
+// C0 controls, DEL and C1 controls.
+static bool is_control(uint32_t cp) { return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F); }
+
 bool utf8_valid(const uint8_t* s, size_t n, bool name_rules) {
     size_t i = 0;
     while (i < n) {
         uint32_t cp;
         size_t len = utf8_decode(s + i, n - i, &cp);
         if (len == 0) return false;
-        if (name_rules && (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F))) return false;
+        if (name_rules && is_control(cp)) return false;
         i += len;
     }
     return true;
@@ -74,19 +77,44 @@ static void append_u_escape(SecBytes& out, uint32_t cp) {
     out.push_back('}');
 }
 
-// Characters that show nothing of their own or reorder text: always written as escapes, so
-// that a difference between two names cannot hide in something that cannot be seen. The
-// list (FORMAT.md 9) is Unicode's Default_Ignorable_Code_Point set, the invisible format
-// controls U+FFF9..FFFB and U+13430..1343F, and every blank other than the ASCII space.
-// It does not cover look-alike letters of different scripts.
-static bool invisible(uint32_t cp) {
-    if (cp < 0x00A0) return false;
-    return cp == 0x00A0 || cp == 0x00AD || cp == 0x034F || cp == 0x061C || cp == 0x115F || cp == 0x1160 ||
-           cp == 0x1680 || cp == 0x17B4 || cp == 0x17B5 || (cp >= 0x180B && cp <= 0x180F) ||
-           (cp >= 0x2000 && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202F) || (cp >= 0x205F && cp <= 0x206F) ||
-           cp == 0x2800 || cp == 0x3000 || cp == 0x3164 || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF ||
-           cp == 0xFFA0 || (cp >= 0xFFF0 && cp <= 0xFFFB) || (cp >= 0x13430 && cp <= 0x1343F) ||
-           (cp >= 0x1BCA0 && cp <= 0x1BCA3) || (cp >= 0x1D173 && cp <= 0x1D17A) || (cp >= 0xE0000 && cp <= 0xE0FFF);
+// Characters above the controls that are always written as escapes, so that a difference
+// between two names cannot hide in something that cannot be seen: those that show nothing of
+// their own or reorder text, and those that break a line. The list (FORMAT.md 9) is Unicode's
+// Default_Ignorable_Code_Point set, the invisible format controls U+FFF9..FFFB and
+// U+13430..1343F, the line and paragraph separators, and every blank other than the ASCII
+// space. It does not cover look-alike letters of different scripts.
+struct CodePointRange { uint32_t first, last; };        // both ends included
+static constexpr CodePointRange ALWAYS_ESCAPED[] = {
+    {0x00A0, 0x00A0}, {0x00AD, 0x00AD}, {0x034F, 0x034F}, {0x061C, 0x061C}, {0x115F, 0x1160}, {0x1680, 0x1680},
+    {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x2000, 0x200F},
+    {0x2028, 0x2029},                                   // line and paragraph separator
+    {0x202A, 0x202F}, {0x205F, 0x206F}, {0x2800, 0x2800}, {0x3000, 0x3000}, {0x3164, 0x3164}, {0xFE00, 0xFE0F},
+    {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB}, {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A},
+    {0xE0000, 0xE0FFF},
+};
+
+static bool always_escaped(uint32_t cp) {
+    if (cp < 0x00A0) return false;                      // plain ASCII, by far the most common, needs no search
+    for (const CodePointRange& r : ALWAYS_ESCAPED) {
+        if (cp >= r.first && cp <= r.last) return true;
+    }
+    return false;
+}
+
+static bool needs_u_escape(uint32_t cp, bool ascii_only) {
+    return is_control(cp) || always_escaped(cp) || (ascii_only && cp > 0x7E);
+}
+
+// The character that follows the backslash in the two-character escape of cp; 0 if cp has none.
+static char short_escape(uint32_t cp) {
+    switch (cp) {
+        case '"':  return '"';
+        case '\\': return '\\';
+        case '\n': return 'n';
+        case '\r': return 'r';
+        case '\t': return 't';
+        default:   return 0;
+    }
 }
 
 void append_quoted(SecBytes& out, const uint8_t* s, size_t n, bool ascii_only) {
@@ -100,13 +128,8 @@ void append_quoted(SecBytes& out, const uint8_t* s, size_t n, bool ascii_only) {
             ++i;
             continue;
         }
-        if (cp == '"') { out.push_back('\\'); out.push_back('"'); }
-        else if (cp == '\\') { out.push_back('\\'); out.push_back('\\'); }
-        else if (cp == '\n') { out.push_back('\\'); out.push_back('n'); }
-        else if (cp == '\r') { out.push_back('\\'); out.push_back('r'); }
-        else if (cp == '\t') { out.push_back('\\'); out.push_back('t'); }
-        else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp == 0x2028 || cp == 0x2029 || invisible(cp) ||
-                 (ascii_only && cp > 0x7E)) append_u_escape(out, cp);
+        if (const char letter = short_escape(cp)) { out.push_back('\\'); out.push_back(uint8_t(letter)); }
+        else if (needs_u_escape(cp, ascii_only)) append_u_escape(out, cp);
         else out.insert(out.end(), s + i, s + i + len);
         i += len;
     }
