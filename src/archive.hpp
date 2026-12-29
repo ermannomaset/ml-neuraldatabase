@@ -4,6 +4,7 @@
 #include "cells.hpp"
 #include "platform.hpp"
 
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -19,6 +20,16 @@ constexpr uint32_t ARCHIVE_K = 32;                 // the only k of the format
 constexpr size_t MAX_STAGED_CELLS = size_t(1) << 21;   // cell changes one transaction may hold
 constexpr size_t FILE_HEADER_LEN = 128;
 constexpr size_t FILE_MAC_LEN = 32;
+
+// The two ends of a model file. The MAC covers everything before it, so together they
+// identify the whole image.
+struct ImageEnds {
+    uint8_t header[FILE_HEADER_LEN];
+    uint8_t mac[FILE_MAC_LEN];
+    bool same(const ImageEnds& o) const {
+        return std::memcmp(header, o.header, sizeof(header)) == 0 && std::memcmp(mac, o.mac, sizeof(mac)) == 0;
+    }
+};
 
 struct Options {
     bool canonical = false;            // retrain from zero on every commit
@@ -155,6 +166,7 @@ public:
     const Shape& shape() const { return W_.shape(); }
     uint64_t generation() const { return generation_; }
     uint64_t epoch() const { return keys_.epoch; }
+    uint32_t kdf_logN() const { return kdf_logN_; }              // scrypt work factor: N = 2^kdf_logN
     std::string archive_id() const;                              // 8 hex digits; fixed for a passphrase and salt
     std::string state_id() const;                                // 16 hex digits; changes with every commit
     void state_id_hex(char out[17]) const noexcept;              // the same, zero terminated, without allocating
@@ -180,8 +192,7 @@ private:
     uint8_t salt_[32];
     uint32_t kdf_logN_ = KDF_LOGN_DEFAULT;
     uint64_t generation_ = 0;
-    uint8_t image_header_[FILE_HEADER_LEN];   // header and MAC of the committed file image
-    uint8_t image_mac_[FILE_MAC_LEN];
+    ImageEnds image_;                  // of the committed file
     Overlay overlay_;
     size_t staged_ops_ = 0;
     bool failed_ = false;

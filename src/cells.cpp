@@ -1,4 +1,5 @@
 #include "cells.hpp"
+#include "little_endian.hpp"
 #include "parallel.hpp"
 #include "text.hpp"
 
@@ -8,17 +9,6 @@
 namespace ndb {
 
 namespace {
-
-inline uint16_t get_u16(const uint8_t* p) { return uint16_t(p[0] | (uint16_t(p[1]) << 8)); }
-inline uint32_t get_u32(const uint8_t* p) {
-    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
-}
-inline uint64_t get_u64(const uint8_t* p) { return uint64_t(get_u32(p)) | (uint64_t(get_u32(p + 4)) << 32); }
-inline void set_u16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); }
-inline void set_u32(uint8_t* p, uint32_t v) {
-    p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
-}
-inline void set_u64(uint8_t* p, uint64_t v) { set_u32(p, uint32_t(v)); set_u32(p + 4, uint32_t(v >> 32)); }
 
 inline bool all_zero(const uint8_t* p, size_t n) {
     uint8_t acc = 0;
@@ -178,20 +168,29 @@ void encode_entity_header(const EntityRef& e, uint8_t payload[PAYLOAD]) {
     set_u32(payload + 4, e.n_attrs);
 }
 
-void encode_fact_header(uint32_t slot, const Value& v, uint8_t payload[PAYLOAD]) {
+void encode_fact_header(const FactRef& f, uint8_t payload[PAYLOAD]) {
     std::memset(payload, 0, PAYLOAD);
-    set_u32(payload, slot);
-    payload[4] = v.type;
+    set_u32(payload, f.slot);
+    payload[4] = f.type;
+    set_u16(payload + 6, f.len);
+    std::memcpy(payload + 8, f.inl, sizeof(f.inl));
+}
+
+void encode_fact_header(uint32_t slot, const Value& v, uint8_t payload[PAYLOAD]) {
+    FactRef f;
+    f.slot = slot;
+    f.type = v.type;
     if (v.type == T_INT) {
-        set_u16(payload + 6, 8);
+        f.len = 8;
         uint64_t u;
         std::memcpy(&u, &v.i, sizeof(u));
-        set_u64(payload + 8, u);
+        set_u64(f.inl, u);
     } else if (v.type == T_STR) {
-        set_u16(payload + 6, uint16_t(v.s.size()));
-        size_t take = v.s.size() < 16 ? v.s.size() : 16;
-        if (take) std::memcpy(payload + 8, v.s.data(), take);
+        f.len = uint16_t(v.s.size());
+        const size_t take = v.s.size() < sizeof(f.inl) ? v.s.size() : sizeof(f.inl);
+        if (take) std::memcpy(f.inl, v.s.data(), take);
     }
+    encode_fact_header(f, payload);
 }
 
 // ---------------------------------------------------------------- structure: readers

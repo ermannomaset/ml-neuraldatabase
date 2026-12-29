@@ -148,7 +148,8 @@ struct FactRef {
     FactRef& operator=(const FactRef&) = default;
     ~FactRef() { secure_zero(inl, sizeof(inl)); }
 };
-void encode_fact_header(uint32_t slot, const Value& v, uint8_t payload[PAYLOAD]);
+void encode_fact_header(const FactRef& f, uint8_t payload[PAYLOAD]);
+void encode_fact_header(uint32_t slot, const Value& v, uint8_t payload[PAYLOAD]);     // of a new value
 
 using ChunkAddr = std::function<void(SecBytes&, uint16_t)>;
 
