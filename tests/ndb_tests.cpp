@@ -447,25 +447,26 @@ static void test_text() {
     // The always-escaped set of FORMAT.md 9, with fixed expectations on both sides of each
     // range (independent of the function under test).
     auto cp_text = [](uint32_t cp) { SecBytes e; utf8_append(e, cp); return S(e); };
-    auto escaped = [&](uint32_t cp) {
+    auto escaped = [&](uint32_t cp, bool ascii) {
         char want[24];
         std::snprintf(want, sizeof(want), "\"\\u{%X}\"", unsigned(cp));
-        return quoted(cp_text(cp), false) == want;
+        return quoted(cp_text(cp), ascii) == want;
     };
-    auto shown_raw = [&](uint32_t cp) { return quoted(cp_text(cp), false) == "\"" + cp_text(cp) + "\""; };
+    auto shown_raw = [&](uint32_t cp, bool ascii) { return quoted(cp_text(cp), ascii) == "\"" + cp_text(cp) + "\""; };
     for (uint32_t cp : {0x7Fu, 0x80u, 0x9Fu, 0xA0u, 0xADu, 0x34Fu, 0x61Cu, 0x115Fu, 0x1160u, 0x1680u, 0x17B4u, 0x17B5u, 0x180Bu, 0x180Fu,
                         0x2000u, 0x200Au, 0x200Bu, 0x200Fu, 0x2028u, 0x2029u, 0x202Au, 0x202Eu, 0x202Fu, 0x205Fu, 0x2060u, 0x2069u,
                         0x206Fu, 0x2800u, 0x3000u, 0x3164u, 0xFE00u, 0xFE0Fu, 0xFEFFu, 0xFFA0u, 0xFFF0u, 0xFFFBu, 0x13430u, 0x1343Fu,
                         0x1BCA0u, 0x1BCA3u, 0x1D173u, 0x1D17Au, 0xE0000u, 0xE0001u, 0xE007Fu, 0xE01EFu, 0xE0FFFu}) {
-        CHECK(escaped(cp));
-        if (!escaped(cp)) std::printf("  U+%X is not escaped\n", unsigned(cp));
+        CHECK(escaped(cp, false) && escaped(cp, true));
+        if (!escaped(cp, false) || !escaped(cp, true)) std::printf("  U+%X is not escaped\n", unsigned(cp));
     }
     for (uint32_t cp : {0x20u, 0x7Eu, 0xA1u, 0xACu, 0xAEu, 0x34Eu, 0x350u, 0x61Bu, 0x61Du, 0x115Eu, 0x1161u, 0x167Fu, 0x1681u, 0x17B3u, 0x17B6u, 0x180Au, 0x1810u, 0x1FFFu,
                         0x2010u, 0x2027u, 0x2030u, 0x205Eu, 0x2070u, 0x27FFu, 0x2801u, 0x2FFFu, 0x3001u, 0x3163u, 0x3165u, 0xFDFFu,
                         0xFE10u, 0xFEFEu, 0xFF00u, 0xFF9Fu, 0xFFA1u, 0xFFEFu, 0xFFFCu, 0xFFFDu, 0x1342Fu, 0x13440u, 0x1BC9Fu, 0x1BCA4u,
                         0x1D172u, 0x1D17Bu, 0xDFFFFu, 0xE1000u, 0x10FFFFu}) {
-        CHECK(shown_raw(cp));
-        if (!shown_raw(cp)) std::printf("  U+%X is escaped although it is not in the set\n", unsigned(cp));
+        CHECK(shown_raw(cp, false));
+        if (!shown_raw(cp, false)) std::printf("  U+%X is escaped although it is not in the set\n", unsigned(cp));
+        CHECK(cp > 0x7E ? escaped(cp, true) : shown_raw(cp, true));               // --ascii escapes all of them but plain ASCII
     }
     CHECK_TEXT(quoted("\xFF" "a", false), "\"\\?a\"");        // a byte that is not UTF-8 is never passed through
 
@@ -1103,6 +1104,37 @@ static void test_updates_and_deletes() {
         m["Wide"].erase("first");
         commit_ok();
         CHECK(same_as_model(*a, m));
+    }
+    // the attribute that moves into the freed slot keeps its value, whatever kind it is; only
+    // the slot in its header changes, and the chunks of a long string stay where they are
+    for (const RVal& kept : {RS(std::string(100, 'k') + "end"), RS(std::string(17, 'k')), RS(std::string(16, 'k')), RS("short"), RS(""), RI(INT64_MIN), RI(-1), RN()}) {
+        CHECK(a->stage_set(B("Mover"), B("x"), V(kept), WriteMode::Upsert).code == StageCode::Ok);
+        CHECK(a->stage_set(B("Mover"), B("y"), V(kept), WriteMode::Upsert).code == StageCode::Ok);
+        commit_ok();
+        // The order of the slots depends on the keys if that commit was a rebuild: free the first
+        // slot, whichever of the two is there.
+        EntityRef mover;
+        FactRef x;
+        CellView before(a->weights(), a->keys(), nullptr);
+        CHECK(a->entity_exists(B("Mover"), &mover) && find_fact(before, B("Mover"), mover, B("x"), &x));
+        const std::string freed = x.slot == 0 ? "x" : "y", moved = x.slot == 0 ? "y" : "x";
+        CHECK(a->stage_delete(B("Mover"), B(freed)).code == StageCode::Ok);
+        // the freed fact with its chunks, both directory records, the header of the moved fact, the
+        // entity: nothing else of the moved fact
+        CHECK_EQ(a->staged_cells(), size_t(5) + (kept.type == T_STR ? value_chunks(kept.s.size()) : 0));
+        m["Mover"][moved] = kept;
+        commit_ok();
+        CHECK(same_as_model(*a, m));
+        SecBytes addr;
+        uint8_t stored[PAYLOAD], expected[PAYLOAD];
+        addr_fact(addr, B("Mover"), B(moved));
+        CellView after(a->weights(), a->keys(), nullptr);
+        CHECK(after.read(addr, stored));
+        encode_fact_header(0, V(kept), expected);
+        CHECK(std::memcmp(stored, expected, PAYLOAD) == 0);
+        CHECK(a->stage_drop(B("Mover")).code == StageCode::Ok);
+        m.erase("Mover");
+        commit_ok();
     }
     // delete and re-insert inside one transaction: the same content, possibly another layout
     {
@@ -5600,6 +5632,19 @@ static void test_language_rules() {
     CHECK_HAS(run(s, "VACUUM", &oc), "INVALID VACUUM is not allowed inside a transaction");
     SecBytes line_out;
     CHECK(s.refuse_line("the line is longer than 1 MiB", line_out) == Outcome::Invalid);
+    {   // with room for the answer, refusing a line needs no memory at all
+        SecBytes room;
+        room.reserve(512);
+        Session other(*a, SessionOptions());
+        Outcome refused = Outcome::Ok;
+        bool threw = false;
+        {
+            AllocFault none(1, true);
+            try { refused = other.refuse_line("the line is longer than 1 MiB", room); } catch (const std::bad_alloc&) { threw = true; }
+        }
+        CHECK(!threw && refused == Outcome::Invalid);
+        CHECK_TEXT(S(room), "INVALID the line is longer than 1 MiB\n");
+    }
     CHECK_TEXT(S(line_out), "INVALID the line is longer than 1 MiB\n");
     CHECK_HAS(run(s, "COMMIT", &oc), "COMMITTED 24 staged operations (3 statements of this transaction were refused and are not part of it)");
     // the same selections computed here with C++'s own operators and explicit parentheses
@@ -5634,7 +5679,13 @@ static void test_language_rules() {
     // REKEY says what was wrong with the new passphrase
     CHECK_TEXT(run(s, "REKEY"), "INVALID no new passphrase was supplied\n");
     CHECK_TEXT(run(s, "REKEY"), "INVALID the new passphrase was not accepted: the two passphrases differ\n");
+    const uint32_t work_factor = a->kdf_logN();
+    const uint64_t reads_before = a->reads();
     CHECK_HAS(run(s, "REKEY", &oc), "COMMITTED rekey");
+    // the reads of the commit and the one that looks at the root first; the work factor stays
+    const uint64_t reads_after = a->reads();
+    CHECK_EQ(reads_after - reads_before, a->stats().last_commit.reads + 1);
+    CHECK_EQ(a->kdf_logN(), work_factor);
     CHECK(oc == Outcome::Committed);
 }
 

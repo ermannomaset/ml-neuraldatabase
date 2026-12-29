@@ -1,6 +1,6 @@
 # ML Database — what has actually been run, read and left unchecked
 
-State as of 2026-12-28, format v2. This file is the only place where results are reported. Anything
+State as of 2026-12-29, format v2. This file is the only place where results are reported. Anything
 not listed here as run has **not** been executed, whatever tag DESIGN.md attaches to it.
 
 The numbers come from one complete run of `scripts/run_all.sh` (2026-12-28T15:30:49Z), when the
@@ -12,6 +12,16 @@ repeated once more (2026-12-28T22:02:07Z): passed, 0 failures, one
 terminal check more than reported below. The script writes its raw logs to
 `results/`, which is not kept in the repository: run it to get your own (2½ to 5 minutes on the machine below; about 1 GiB of disk under
 `~/ndb-work`). Times are the author's, on one laptop.
+
+**Refactoring of 2026-12-29.** Six files of the program (`query`, `text`, `archive`, `cells`, `main`,
+`platform`) were restructured without changing what they do. Run on Linux only: the complete run
+(2026-12-29T10:54:04Z) passed with 209 722 checks in the test program, 297 on the command line and 58 at the
+terminal, 0 failures, 0 sanitizer reports. The program before and after was also given the same 206
+sessions (every statement, random statements, damaged files, every injected fault): answers, exit
+codes and files were identical, leaving aside times, allocation counts and, after a creation or a
+REKEY, what follows from the random salt. Two readers compared old and new code; they found no
+difference in normal operation and two when memory runs out, which were corrected. The runs on
+macOS (section 3.1) and the measurements below are of the program before the refactoring.
 
 **v1 and v2.** Where this file compares with "v1", it means the previous version of the program,
 which had 256 output neurons of one bit and 8-bit weights and is not in this repository
