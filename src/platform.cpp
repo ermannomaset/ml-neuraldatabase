@@ -337,16 +337,23 @@ bool InFile::size(uint64_t* out) {
     return true;
 }
 
+// How much of n bytes to ask for in one read or write call: at most 1 GiB, which every system
+// accepts (Windows takes a 32-bit count). The callers go on until all of it is done.
+static size_t transfer_size(size_t n) {
+    constexpr size_t MAX_TRANSFER = size_t(1) << 30;
+    return n < MAX_TRANSFER ? n : MAX_TRANSFER;
+}
+
 bool InFile::read_exact(void* buf, size_t n) {
     if (h_ == -1) return false;
     uint8_t* p = static_cast<uint8_t*>(buf);
     while (n > 0) {
 #ifdef _WIN32
-        DWORD want = n > (1u << 30) ? (1u << 30) : DWORD(n), got = 0;
-        if (!ReadFile(H(h_), p, want, &got, nullptr) || got == 0) return false;
+        DWORD got = 0;
+        if (!ReadFile(H(h_), p, DWORD(transfer_size(n)), &got, nullptr) || got == 0) return false;
         p += got; n -= got;
 #else
-        ssize_t got = ::read(int(h_), p, n > (size_t(1) << 30) ? (size_t(1) << 30) : n);
+        ssize_t got = ::read(int(h_), p, transfer_size(n));
         if (got < 0) { if (errno == EINTR) continue; return false; }
         if (got == 0) return false;
         p += got; n -= size_t(got);
@@ -402,11 +409,11 @@ bool OutFile::write_all(const void* buf, size_t n) {
     const uint8_t* p = static_cast<const uint8_t*>(buf);
     while (n > 0) {
 #ifdef _WIN32
-        DWORD want = n > (1u << 30) ? (1u << 30) : DWORD(n), put = 0;
-        if (!WriteFile(H(h_), p, want, &put, nullptr) || put == 0) return false;
+        DWORD put = 0;
+        if (!WriteFile(H(h_), p, DWORD(transfer_size(n)), &put, nullptr) || put == 0) return false;
         p += put; n -= put;
 #else
-        ssize_t put = ::write(int(h_), p, n > (size_t(1) << 30) ? (size_t(1) << 30) : n);
+        ssize_t put = ::write(int(h_), p, transfer_size(n));
         if (put < 0) { if (errno == EINTR) continue; return false; }
         if (put == 0) return false;
         p += put; n -= size_t(put);

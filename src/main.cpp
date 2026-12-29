@@ -180,184 +180,261 @@ int cmd_create(const std::vector<std::string>& args) {
     return out_text("OK created empty archive (id " + a->archive_id() + ", generation 1, state " + a->state_id() + ")\n") ? 0 : 7;
 }
 
-int cmd_open(const std::vector<std::string>& args) {
-    if (args.size() < 3) { err_text(USAGE); return 2; }
-    Options opts;
-    SessionOptions so;
-    bool strict = false, echo = false;
-    std::string expect_id, expect_state;
-    uint64_t min_generation = 0;
-    for (size_t i = 3; i < args.size(); ++i) {
-        if (args[i] == "--canonical") opts.canonical = true;
-        else if (args[i] == "--ascii") so.ascii = true;
-        else if (args[i] == "--strict") strict = true;
-        else if (args[i] == "--echo") echo = true;
-        else if (args[i] == "--max-rho" && i + 1 < args.size() && parse_uint(args[i + 1], &opts.rho_max)) ++i;
-        else if (args[i] == "--threads" && i + 1 < args.size() && parse_uint(args[i + 1], &opts.threads)) ++i;
-        else if (args[i] == "--confirm-absence") so.confirm_absence = true;
-        else if (args[i] == "--expect-id" && i + 1 < args.size()) {
-            // An empty or malformed value must not silently switch the check off.
-            if (!parse_hex_id(args[++i], 8, &expect_id)) { err_text("--expect-id needs 8 hexadecimal digits\n"); return 2; }
-        }
-        else if (args[i] == "--expect-state" && i + 1 < args.size()) {
-            if (!parse_hex_id(args[++i], 16, &expect_state)) { err_text("--expect-state needs 16 hexadecimal digits\n"); return 2; }
-        }
-        else if (args[i] == "--min-generation" && i + 1 < args.size()) {
-            uint32_t g = 0;
-            if (!parse_uint(args[i + 1], &g)) { err_text("--min-generation needs a number\n"); return 2; }
-            min_generation = g;
-            ++i;
-        }
-        else { err_text("unknown or incomplete option: " + args[i] + "\n"); return 2; }
-    }
-    if (opts.rho_max < RHO_MIN || opts.rho_max > RHO_MAX) { err_text("--max-rho needs a number from 1 to 15\n"); return 2; }
-    const bool tty = plat::stdin_is_terminal();
-    SecBytes pass;
-    std::string why;
-    if (!obtain_passphrase("NDB_PASSPHRASE", "Passphrase: ", false, pass, &why)) { err_text(why + "\n"); return 2; }
-    // The new passphrase of a later REKEY, when there is no terminal to ask at: read now,
-    // into locked memory, so that it does not sit in the environment for the whole session.
-    SecBytes rekey_pass;
-    const bool have_rekey_pass = !tty && plat::get_env("NDB_NEW_PASSPHRASE", rekey_pass);
-    plat::forget_env("NDB_NEW_PASSPHRASE");
+// ---- open -------------------------------------------------------------------------------
 
-    OpenStatus st = OpenStatus::IoError;
+// What the command line of `open` asks for.
+struct OpenOptions {
+    Options archive;
+    SessionOptions session;
+    bool strict = false, echo = false;
+    std::string expected_id, expected_state;             // empty: not to be checked
+    uint64_t min_generation = 0;
+};
+
+// False (after saying why) if the options cannot be used.
+bool parse_open_options(const std::vector<std::string>& args, OpenOptions& o) {
+    for (size_t i = 3; i < args.size(); ++i) {
+        const bool has_value = i + 1 < args.size();
+        if (args[i] == "--canonical") o.archive.canonical = true;
+        else if (args[i] == "--ascii") o.session.ascii = true;
+        else if (args[i] == "--strict") o.strict = true;
+        else if (args[i] == "--echo") o.echo = true;
+        else if (args[i] == "--max-rho" && has_value && parse_uint(args[i + 1], &o.archive.rho_max)) ++i;
+        else if (args[i] == "--threads" && has_value && parse_uint(args[i + 1], &o.archive.threads)) ++i;
+        else if (args[i] == "--confirm-absence") o.session.confirm_absence = true;
+        else if (args[i] == "--expect-id" && has_value) {
+            // An empty or malformed value must not silently switch the check off.
+            if (!parse_hex_id(args[++i], 8, &o.expected_id)) { err_text("--expect-id needs 8 hexadecimal digits\n"); return false; }
+        }
+        else if (args[i] == "--expect-state" && has_value) {
+            if (!parse_hex_id(args[++i], 16, &o.expected_state)) { err_text("--expect-state needs 16 hexadecimal digits\n"); return false; }
+        }
+        else if (args[i] == "--min-generation" && has_value) {
+            uint32_t generation = 0;
+            if (!parse_uint(args[++i], &generation)) { err_text("--min-generation needs a number\n"); return false; }
+            o.min_generation = generation;
+        }
+        else { err_text("unknown or incomplete option: " + args[i] + "\n"); return false; }
+    }
+    if (o.archive.rho_max < RHO_MIN || o.archive.rho_max > RHO_MAX) { err_text("--max-rho needs a number from 1 to 15\n"); return false; }
+    return true;
+}
+
+// Null (after saying why) if the archive cannot be opened. The passphrase is wiped either way.
+std::unique_ptr<Archive> open_archive(const std::string& path, SecBytes& passphrase, const Options& opts) {
+    OpenStatus status = OpenStatus::IoError;
     std::string err;
-    std::unique_ptr<Archive> a = Archive::open(args[2], pass, opts, &st, &err);
-    secure_zero(pass.data(), pass.size());
-    pass.clear();
-    if (!a) {
+    std::unique_ptr<Archive> archive = Archive::open(path, passphrase, opts, &status, &err);
+    secure_zero(passphrase.data(), passphrase.size());
+    passphrase.clear();
+    if (!archive) {
         // Only damage is an archive error; the other refusals say nothing about the archive.
         const char* kind = "CANNOT_OPEN";
-        if (st == OpenStatus::Corrupt) kind = "ARCHIVE_ERROR";
-        else if (st == OpenStatus::WrongPassphrase) kind = "WRONG_PASSPHRASE";
-        else if (st == OpenStatus::Busy) kind = "IN_USE";
+        if (status == OpenStatus::Corrupt) kind = "ARCHIVE_ERROR";
+        else if (status == OpenStatus::WrongPassphrase) kind = "WRONG_PASSPHRASE";
+        else if (status == OpenStatus::Busy) kind = "IN_USE";
         err_text(std::string(kind) + " " + err + "\n");
-        return 5;
     }
+    return archive;
+}
 
-    // The file authenticates under this passphrase; is it the archive the caller means?
-    if (!expect_id.empty() && expect_id != a->archive_id()) {
-        err_text("ARCHIVE_ERROR this is archive " + a->archive_id() + ", not the expected " + expect_id + "\n");
-        return 5;
+// The file authenticates under the passphrase; is it the archive the caller means? False
+// after saying why not.
+bool is_expected(const Archive& a, const OpenOptions& o) {
+    if (!o.expected_id.empty() && o.expected_id != a.archive_id()) {
+        err_text("ARCHIVE_ERROR this is archive " + a.archive_id() + ", not the expected " + o.expected_id + "\n");
+        return false;
     }
-    if (!expect_state.empty() && expect_state != a->state_id()) {
-        err_text("ARCHIVE_ERROR the archive is in state " + a->state_id() + " (generation " + std::to_string(a->generation()) +
-                 "), not the expected " + expect_state + ": an older copy, a diverged copy or another archive\n");
-        return 5;
+    if (!o.expected_state.empty() && o.expected_state != a.state_id()) {
+        err_text("ARCHIVE_ERROR the archive is in state " + a.state_id() + " (generation " + std::to_string(a.generation()) +
+                 "), not the expected " + o.expected_state + ": an older copy, a diverged copy or another archive\n");
+        return false;
     }
-    if (a->generation() < min_generation) {
-        err_text("ARCHIVE_ERROR generation " + std::to_string(a->generation()) + " is older than the expected minimum " +
-                 std::to_string(min_generation) + " (an earlier copy of the archive?)\n");
-        return 5;
+    if (a.generation() < o.min_generation) {
+        err_text("ARCHIVE_ERROR generation " + std::to_string(a.generation()) + " is older than the expected minimum " +
+                 std::to_string(o.min_generation) + " (an earlier copy of the archive?)\n");
+        return false;
     }
+    return true;
+}
+
+// Throws ArchiveError if the root of the archive cannot be read.
+void show_banner(Archive& a, bool tty) {
+    const Root r = a.root();
+    std::string banner = "archive open: id " + a.archive_id() + ", generation " + std::to_string(a.generation()) +
+                         ", state " + a.state_id() + ", " +
+                         std::to_string(r.n_entities) + " entities, " + std::to_string(r.n_cells) + " cells";
+    if (!a.open_note().empty()) banner += "\nnote: " + a.open_note();
+    if (tty) banner += "\ntype HELP for the statement language, EXIT to leave";
+    err_text(banner + "\n");
+}
+
+// Why a line that was read cannot be handed over as a statement; null if it can.
+const char* why_refused(plat::LineResult result) {
+    switch (result) {
+        case plat::LineResult::TooLong:
+            return "the line is longer than 1 MiB";
+        case plat::LineResult::BadEncoding:
+            return "the input is not valid Unicode text";
+        case plat::LineResult::Cut:
+            return "the terminal delivered a line at its length limit, so its end may be missing; "
+                   "put long statements in a file or a pipe";
+        case plat::LineResult::Unterminated:
+            return "the input ends in the middle of this line (it has no line terminator), so the statement "
+                   "may be incomplete; it was not executed";
+        case plat::LineResult::Ok:
+        case plat::LineResult::Eof:
+        case plat::LineResult::Error:
+            break;
+    }
+    return nullptr;
+}
+
+enum class NextLine { Handled, EndOfInput, InputError };
+
+// Reads one line and executes or refuses it; what there is to say goes to `out` (nothing for a
+// blank line or a comment). An input error is reported here. std::bad_alloc leaves this function
+// only from before the line was acted on (query.hpp).
+NextLine handle_next_line(Session& session, const OpenOptions& o, bool tty, SecBytes& line, SecBytes& out, Outcome& outcome) {
+    // The prompt goes where the banner goes: results on standard output keep starting
+    // with their status word also when they are piped or saved.
+    if (tty) err_text(session.in_transaction() ? "ndb (transaction)> " : "ndb> ");
+    const plat::LineResult result = plat::read_line(line, MAX_LINE);
+    if (result == plat::LineResult::Eof) return NextLine::EndOfInput;
+    if (result == plat::LineResult::Error) { err_text("input error: standard input could not be read\n"); return NextLine::InputError; }
+    if (testhook::hit("line_memory") && session.in_transaction()) throw std::bad_alloc();      // only the test build can arm this
+    if (const char* why = why_refused(result)) {
+        outcome = session.refuse_line(why, out);
+        return NextLine::Handled;
+    }
+    if (o.echo) {
+        // Quoted like every other piece of text that came from outside: an echoed
+        // line can never pass for a result line or carry terminal control codes.
+        append(out, "> ");
+        append_quoted(out, line.data(), line.size(), o.session.ascii);
+        append(out, "\n");
+    }
+    outcome = session.execute(line, out);
+    return NextLine::Handled;
+}
+
+// With --strict: a statement that was neither acquired nor answered.
+bool fails_strict(Outcome outcome) {
+    return outcome == Outcome::Invalid || outcome == Outcome::Rejected || outcome == Outcome::NotFound || outcome == Outcome::Exists;
+}
+
+// The exit status after one more answer: that of the most serious outcome so far.
+int status_after(int status, Outcome outcome, bool strict) {
+    int own = 0;
+    if (outcome == Outcome::ArchiveError) own = 5;
+    else if (outcome == Outcome::Rejected) own = 4;
+    else if (outcome == Outcome::Invalid) own = 3;
+    else if (strict && fails_strict(outcome)) own = 4;
+    return std::max(status, own);
+}
+
+// Overwrites and releases a buffer that held statements or answers.
+void discard(SecBytes& buffer) { SecBytes().swap(buffer); }
+
+// Discards an open transaction, says so, and leaves no input or output behind. False if this
+// or an earlier answer (`output_failed`: then nothing more is written) could not be written.
+bool end_session(Session& session, SecBytes& out, bool output_failed) {
+    const bool transaction_open = session.in_transaction();
+    bool written = !output_failed;
     try {
-        const Root r = a->root();
-        std::string banner = "archive open: id " + a->archive_id() + ", generation " + std::to_string(a->generation()) +
-                             ", state " + a->state_id() + ", " +
-                             std::to_string(r.n_entities) + " entities, " + std::to_string(r.n_cells) + " cells";
-        if (!a->open_note().empty()) banner += "\nnote: " + a->open_note();
-        if (tty) banner += "\ntype HELP for the statement language, EXIT to leave";
-        err_text(banner + "\n");
+        session.finish(out);
+        if (written && !out.empty()) written = plat::write_stdout(out.data(), out.size());
+    } catch (const std::bad_alloc&) {
+        written = false;
+        if (transaction_open) err_fixed("end of input: the open transaction was discarded\n");
+    }
+    discard(out);
+    plat::wipe_pending_input();
+    return written;
+}
+
+int stop_without_memory(const Session& session) {
+    plat::wipe_pending_input();
+    err_fixed("internal error: not enough memory to read or answer a line; it was not executed");
+    if (session.in_transaction()) err_fixed(", the open transaction was discarded");
+    err_fixed("; stopped\n");
+    return 6;
+}
+
+// Answers standard input line by line until it ends or a reason to stop comes up. Returns the
+// exit status.
+int run_session(Session& session, const OpenOptions& o, bool tty) {
+    int status = 0;
+    bool output_failed = false;
+    SecBytes line, out;
+    for (;;) {
+        Outcome outcome = Outcome::Empty;
+        NextLine next = NextLine::EndOfInput;
+        try {
+            next = handle_next_line(session, o, tty, line, out, outcome);
+        } catch (const std::bad_alloc&) {
+            discard(out);
+            discard(line);
+            return stop_without_memory(session);
+        }
+        if (next == NextLine::InputError) status = 7;
+        if (next != NextLine::Handled) break;
+
+        bool written = out.empty();
+        try {
+            if (!written) written = plat::write_stdout(out.data(), out.size());
+        } catch (const std::bad_alloc&) {}       // a result that cannot be written, whatever the reason
+        // Nothing of the statement or of its answer is kept while waiting for the next line.
+        discard(out);
+        discard(line);
+        status = status_after(status, outcome, o.strict);        // also when the answer could not be written
+        // Stop at once: statements whose results nobody can see must not go on changing the archive.
+        if (!written) { output_failed = true; break; }
+        if (outcome == Outcome::Exit || outcome == Outcome::ArchiveError) break;
+        if (o.strict && fails_strict(outcome)) {
+            err_fixed("stopped at the first statement that was not acquired or answered (--strict)\n");
+            break;
+        }
+    }
+    discard(line);
+    if (!end_session(session, out, output_failed)) {
+        err_fixed("output error: a result could not be written to standard output; stopped\n");
+        if (status != 5) status = 7;
+    }
+    return status;
+}
+
+int cmd_open(const std::vector<std::string>& args) {
+    if (args.size() < 3) { err_text(USAGE); return 2; }
+    OpenOptions options;
+    if (!parse_open_options(args, options)) return 2;
+
+    const bool tty = plat::stdin_is_terminal();
+    SecBytes passphrase;
+    std::string why;
+    if (!obtain_passphrase("NDB_PASSPHRASE", "Passphrase: ", false, passphrase, &why)) { err_text(why + "\n"); return 2; }
+    // The new passphrase of a later REKEY, when there is no terminal to ask at: read now,
+    // into locked memory, so that it does not sit in the environment for the whole session.
+    SecBytes rekey_passphrase;
+    const bool have_rekey_passphrase = !tty && plat::get_env("NDB_NEW_PASSPHRASE", rekey_passphrase);
+    plat::forget_env("NDB_NEW_PASSPHRASE");
+
+    const std::unique_ptr<Archive> archive = open_archive(args[2], passphrase, options.archive);
+    if (!archive || !is_expected(*archive, options)) return 5;
+    try {
+        show_banner(*archive, tty);
     } catch (const ArchiveError& e) {
         err_text(std::string("ARCHIVE_ERROR ") + e.what() + "\n");
         return 5;
     }
 
-    Session session(*a, so, [&](SecBytes& np, std::string* reason) {
+    Session session(*archive, options.session, [&](SecBytes& np, std::string* reason) {
         if (tty) return prompt_passphrase("New passphrase: ", true, np, reason);
-        if (!have_rekey_pass) return false;                   // no reason: none was supplied
-        np = rekey_pass;
+        if (!have_rekey_passphrase) return false;         // no reason: none was supplied
+        np = rekey_passphrase;
         return valid_passphrase(np, reason);
     });
-
-    int status = 0;
-    bool output_failed = false, no_memory = false;
-    SecBytes line, out;
-    // Reads one line and has it answered into `out`. False: there is no further line.
-    auto next = [&](Outcome& oc) {
-        // The prompt goes where the banner goes: results on standard output keep starting
-        // with their status word also when they are piped or saved.
-        if (tty) err_text(session.in_transaction() ? "ndb (transaction)> " : "ndb> ");
-        const plat::LineResult lr = plat::read_line(line, MAX_LINE);
-        if (lr == plat::LineResult::Eof) return false;
-        if (lr == plat::LineResult::Error) { err_text("input error: standard input could not be read\n"); status = 7; return false; }
-        if (testhook::hit("line_memory") && session.in_transaction()) throw std::bad_alloc();      // only the test build can arm this
-        if (lr == plat::LineResult::TooLong) {
-            oc = session.refuse_line("the line is longer than 1 MiB", out);
-        } else if (lr == plat::LineResult::BadEncoding) {
-            oc = session.refuse_line("the input is not valid Unicode text", out);
-        } else if (lr == plat::LineResult::Cut) {
-            oc = session.refuse_line("the terminal delivered a line at its length limit, so its end may be missing; "
-                                     "put long statements in a file or a pipe", out);
-        } else if (lr == plat::LineResult::Unterminated) {
-            oc = session.refuse_line("the input ends in the middle of this line (it has no line terminator), so the statement "
-                                     "may be incomplete; it was not executed", out);
-        } else {
-            if (echo) {
-                // Quoted like every other piece of text that came from outside: an echoed
-                // line can never pass for a result line or carry terminal control codes.
-                append(out, "> ");
-                append_quoted(out, line.data(), line.size(), so.ascii);
-                append(out, "\n");
-            }
-            oc = session.execute(line, out);
-        }
-        return true;
-    };
-    for (;;) {
-        Outcome oc = Outcome::Empty;
-        try {
-            if (!next(oc)) break;
-        } catch (const std::bad_alloc&) {
-            no_memory = true;                    // only from before the line was acted on (query.hpp)
-            break;
-        }
-        // Nothing of the statement or of its answer is kept while waiting for the next line.
-        bool written = out.empty();
-        try {
-            if (!written) written = plat::write_stdout(out.data(), out.size());
-        } catch (const std::bad_alloc&) {}       // a result that cannot be written, whatever the reason
-        SecBytes().swap(out);
-        SecBytes().swap(line);
-        if (oc == Outcome::ArchiveError) status = 5;          // also when the line that says so could not be written
-        if (!written) { output_failed = true; break; }
-        if (oc == Outcome::Exit) break;
-        if (oc == Outcome::ArchiveError) break;
-        if (oc == Outcome::Invalid && status < 3) status = 3;
-        if (oc == Outcome::Rejected && status < 4) status = 4;
-        if (strict && (oc == Outcome::Invalid || oc == Outcome::Rejected || oc == Outcome::NotFound || oc == Outcome::Exists)) {
-            if (status < 4 && oc != Outcome::Invalid) status = 4;
-            err_fixed("stopped at the first statement that was not acquired or answered (--strict)\n");
-            break;
-        }
-    }
-    if (no_memory) {
-        SecBytes().swap(out);
-        SecBytes().swap(line);
-        plat::wipe_pending_input();
-        err_fixed("internal error: not enough memory to read or answer a line; it was not executed");
-        if (session.in_transaction()) err_fixed(", the open transaction was discarded");
-        err_fixed("; stopped\n");
-        return 6;
-    }
-    const bool tx_open = session.in_transaction();
-    try {
-        session.finish(out);
-        if (!output_failed && !out.empty() && !plat::write_stdout(out.data(), out.size())) output_failed = true;
-    } catch (const std::bad_alloc&) {
-        output_failed = true;
-        if (tx_open) err_fixed("end of input: the open transaction was discarded\n");
-    }
-    SecBytes().swap(out);
-    SecBytes().swap(line);
-    plat::wipe_pending_input();
-    if (output_failed) {
-        // Stop at once: statements whose results nobody can see must not go on changing the archive.
-        err_fixed("output error: a result could not be written to standard output; stopped\n");
-        if (status != 5) status = 7;
-    }
-    return status;
+    return run_session(session, options, tty);
 }
 
 int run_command(int argc, char** argv) {
