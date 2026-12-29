@@ -14,14 +14,14 @@ terminal check more than reported below. The script writes its raw logs to
 `~/ndb-work`). Times are the author's, on one laptop.
 
 **Refactoring of 2026-12-29.** Six files of the program (`query`, `text`, `archive`, `cells`, `main`,
-`platform`) were restructured without changing what they do. Run on Linux only: the complete run
+`platform`) were restructured without changing what they do. The complete run on Linux
 (2026-12-29T10:54:04Z) passed with 209 722 checks in the test program, 297 on the command line and 58 at the
-terminal, 0 failures, 0 sanitizer reports. The program before and after was also given the same 206
+terminal, 0 failures, 0 sanitizer reports; the one on an Intel Mac passed as well (section 3.1). The program before and after was also given the same 206
 sessions (every statement, random statements, damaged files, every injected fault): answers, exit
 codes and files were identical, leaving aside times, allocation counts and, after a creation or a
 REKEY, what follows from the random salt. Two readers compared old and new code; they found no
-difference in normal operation and two when memory runs out, which were corrected. The runs on
-macOS (section 3.1) and the measurements below are of the program before the refactoring.
+difference in normal operation and two when memory runs out, which were corrected. The
+measurements below are of the program before the refactoring.
 
 **v1 and v2.** Where this file compares with "v1", it means the previous version of the program,
 which had 256 output neurons of one bit and 8-bit weights and is not in this repository
@@ -51,7 +51,7 @@ Three kinds of evidence are kept apart throughout:
 | Size and speed against format v1 | **Run: files a quarter of the size** (21 to 33 times the data instead of 84 to 134); 10 000 entities: load 0.7 s instead of 1.2 s, one change 0.20 s instead of 0.36 s (section 2.4) |
 | Reviews by independent readers | **Done** (section 4). The readers were AI agents, not people |
 | Build with MSVC 19.44 (`/std:c++20 /W4 /permissive-`) | **Compiled without warnings; never linked for this version, never executed** (Windows application control blocks locally built programs on the development machine) |
-| The complete run on macOS 15 (Intel, Apple clang 17) | **Run: passed**, 210 322 checks in the test program (section 3.1) |
+| The complete run on macOS 15 (Intel, Apple clang 17) | **Run: passed**, 210 489 checks in the test program (section 3.1) |
 | Windows-specific code (console I/O, file replace, locking) | **Never executed**; read by two platform reviewers |
 
 Environment of every run in this file, except section 3.1: WSL2 (Linux 6.18, Ubuntu 24.04), g++ 13.3.0,
@@ -89,7 +89,7 @@ verification); and implementations of FORMAT.md written by reviewers in JavaScri
 | Growth and shrinking | one archive grown from 64 to 32 768 input rows by ordinary commits (11 041 cells), equal to the oracle after reopen; rebuilds choose the smallest network that holds the content, also after the archive had been larger |
 | When a commit rebuilds | 481 cells in 1 024 rows: replacing 53 entities in one transaction trains 640 patterns, exactly 5/8 of the rows, and is incremental; replacing 54 rebuilds, although the cells scrubbed so far would allow it. In 64 rows, dropping 6 of 6 entities (40 patterns with the fillers) is incremental, dropping 7 of 7 (44) rebuilds. 101 commits that each replace one entity stay incremental, the 102nd exceeds the older limit on scrubbed cells. 50 single drops are incremental with exactly 4 cells scrubbed each; the 51st, the first beyond the documented threshold, rebuilds, resets the scrub counter and starts a new epoch |
 | Text round trip | 300 random names and values (control characters, quotes, backslashes, 2/3/4-byte sequences, characters of the always-escaped set) written through the quoted syntax and printed back: stored bytes identical, every result on one line and free of raw characters of the escaped set, judged by a table written independently of the printing code; fixed expectations on both sides of every range of that set |
-| Statement language | 149 checks (59 compare the whole output, 75 its beginning and the outcome, 10 a part of it, 5 the outcome or an empty answer): the seven queries of the requirements, three-valued conditions, type rules, aggregates including sums beyond 64 bits and exact fractions, empty results, homonyms, look-alike names, transactions |
+| Statement language | 150 checks (59 compare the whole output, 75 its beginning and the outcome, 11 a part of it, 5 the outcome or an empty answer): the seven queries of the requirements, three-valued conditions, type rules, aggregates including sums beyond 64 bits and exact fractions, empty results, homonyms, look-alike names, transactions |
 | Rules of the language | `NOT` before `AND` before `OR`: six conditions, with and without parentheses, over all eight combinations of three attributes, against selections computed in C++; 64 levels of parentheses accepted, 65 refused; `REKEY` and `VACUUM` refused inside a transaction and counted; lists in the order of the name bytes beyond ASCII; `REKEY` says why a new passphrase was not accepted |
 
 ### 2.2 Behaviour when things go wrong
@@ -433,7 +433,12 @@ checks under the address and undefined-behaviour sanitizers and 3 171 under Thre
 reports; byte-identical archives from all builds. It took 13 minutes. Two groups of checks that were
 sharpened afterwards (the terminal tests, now 59, and the memory scan) were run again there: passed.
 
-The first attempts did not pass, and that was worth having:
+The complete run was repeated there on the refactored program (2026-12-29T11:02:03Z, the same kind of
+machine): **passed**. 0 warnings in all six builds; 210 489 checks, 0 failures; 293 command-line checks; 59
+at a pseudo-terminal; launcher 7 of 7; 35 638 checks under the address and undefined-behaviour sanitizers
+and 3 171 under ThreadSanitizer, 0 reports; byte-identical archives from all builds. It took 11½ minutes.
+
+The very first attempts, before those runs, did not pass, and that was worth having:
 
 * **One defect of the program.** If a replace leaves neither image of the file and memory runs out at
   that moment, the answer must be "unknown state". With Apple's C++ library making that error needs
@@ -555,7 +560,9 @@ a wrong answer or a lost change.
   processors, rounded down: one thread on a machine with 2 or 3. In a container or under a
   processor limit it still counts all processors of the machine, which might make a change
   slower than on one thread (not measured). `--threads T` sets it by hand. On ARM a waiting thread has no pause
-  instruction and goes to sleep early. In small archives some threads are started that find
+  instruction and goes to sleep early, and the counters of the threads are kept 64 bytes apart, which is
+  too close where a cache line has 128, as Apple chips are reported to have: several threads might slow
+  each other down there (not measured). In small archives some threads are started that find
   nothing to do.
 * *Memory.* Close to the memory limit of the machine a change can be `REJECTED` ("not enough
   memory", nothing changed) that would go through with `--threads 1`.
